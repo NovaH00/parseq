@@ -36,8 +36,8 @@ Notes:
 
 Usage:
   .venv/bin/pip install onnx==1.16.2 onnxruntime==1.19.2   # export/check deps
-  .venv/bin/python export_parseq_onnx.py --image word.png --image demo_images/ic15_word_26.png
-  .venv/bin/python export_parseq_onnx.py --experiment parseq-tiny --output-dir parseq_tiny_onnx
+  .venv/bin/python export_parseq_onnx.py --experiment parseq-tiny   # single variant only
+  .venv/bin/python export_parseq_onnx.py            # all PARSeq variants -> parsed_onnx/
 """
 
 import argparse
@@ -216,6 +216,9 @@ def ort_split_forward(paths, images: np.ndarray, bos_id: int, pad_id: int,
     return logits
 
 
+PARSEQ_VARIANTS = ("parseq", "parseq-tiny", "parseq-patch16-224")
+
+
 def load_images(paths, img_size) -> torch.Tensor:
     transform = SceneTextDataModule.get_transform(tuple(img_size))
     tensors = []
@@ -225,27 +228,15 @@ def load_images(paths, img_size) -> torch.Tensor:
     return torch.stack(tensors)
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--experiment", default="parseq", help="model key in strhub.models.utils._WEIGHTS_URL (default: parseq)")
-    parser.add_argument("--output-dir", type=Path, default=None, help="default: <experiment>_onnx/")
-    parser.add_argument("--opset", type=int, default=17)
-    parser.add_argument("--image", action="append", dest="images", default=None,
-                        help="image(s) for the parity check (repeatable). Default: word.png if present, else demo image")
-    parser.add_argument("--no-check", action="store_true", help="export only, skip the ONNX Runtime parity check")
-    args = parser.parse_args(argv)
+def export_one(experiment: str, out_dir: Path, image_paths, opset: int, no_check: bool) -> int:
+    print(f"\n=== {experiment} -> {out_dir} ===")
 
-    out_dir = args.output_dir or Path(f"{args.experiment}_onnx")
-    image_paths = args.images or (["word.png"] if Path("word.png").exists() else ["demo_images/ic15_word_26.png"])
-
-    print(f"Loading pretrained '{args.experiment}' (local strhub code, cached/downloaded weights)...")
-    system = load_system(args.experiment)
+    print(f"Loading pretrained '{experiment}' (local strhub code, cached/downloaded weights)...")
+    system = load_system(experiment)
     core = system.model
     if not getattr(core, "decode_ar", False):
-        parser.error(
-            f"'{args.experiment}' has decode_ar=False; this exporter assumes AR decoding "
-            "(pretrained PARSeq / PARSeq-tiny). Use the non-AR single-pass export instead."
-        )
+        print(f"FAIL: '{experiment}' has decode_ar=False; this exporter assumes AR decoding.", file=sys.stderr)
+        return 2
     try:
         img_size = tuple(system.hparams.img_size)
     except Exception:
@@ -270,15 +261,15 @@ def main(argv=None) -> int:
         "decoder_ar": out_dir / "decoder_ar.onnx",
         "decoder_refine": out_dir / "decoder_refine.onnx",
     }
-    print(f"Exporting to {out_dir} (opset {args.opset})...")
+    print(f"Exporting to {out_dir} (opset {opset})...")
     export_wrapper(encoder, (dummy_image,), paths["encoder"], ["image"], ["memory"],
-                   {"image": {0: "batch"}, "memory": {0: "batch"}}, args.opset)
+                   {"image": {0: "batch"}, "memory": {0: "batch"}}, opset)
     export_wrapper(dec_ar, (dummy_tgt, dummy_memory), paths["decoder_ar"], ["tgt", "memory"], ["logits"],
-                   {"tgt": {0: "batch"}, "memory": {0: "batch"}, "logits": {0: "batch"}}, args.opset)
+                   {"tgt": {0: "batch"}, "memory": {0: "batch"}, "logits": {0: "batch"}}, opset)
     export_wrapper(dec_ref, (dummy_tgt, dummy_memory), paths["decoder_refine"], ["tgt", "memory"], ["logits"],
-                   {"tgt": {0: "batch"}, "memory": {0: "batch"}, "logits": {0: "batch"}}, args.opset)
+                   {"tgt": {0: "batch"}, "memory": {0: "batch"}, "logits": {0: "batch"}}, opset)
 
-    if args.no_check:
+    if no_check:
         print("Skipping parity check (--no-check).")
         return 0
 
@@ -318,6 +309,38 @@ def main(argv=None) -> int:
         return 1
 
     print("PASS: labels match, logits within tolerance, dynamic batch OK.")
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--experiment", default=None, choices=PARSEQ_VARIANTS,
+                        help="single PARSeq variant to export (default: all variants)")
+    parser.add_argument("--output-dir", type=Path, default=Path("parseq_onnx"),
+                        help="base output directory; each variant goes to output-dir/variant/ (default: parsed_onnx/)")
+    parser.add_argument("--opset", type=int, default=17)
+    parser.add_argument("--image", action="append", dest="images", default=None,
+                        help="image(s) for the parity check (repeatable). Default: word.png if present, else demo image")
+    parser.add_argument("--no-check", action="store_true", help="export only, skip the ONNX Runtime parity check")
+    args = parser.parse_args(argv)
+
+    variants = (args.experiment,) if args.experiment else PARSEQ_VARIANTS
+    image_paths = args.images or (["word.png"] if Path("word.png").exists() else ["demo_images/ic15_word_26.png"])
+
+    failures = []
+    for variant in variants:
+        try:
+            rc = export_one(variant, args.output_dir / variant, image_paths, args.opset, args.no_check)
+        except Exception as exc:
+            print(f"FAIL: {variant}: {exc}", file=sys.stderr)
+            rc = 1
+        if rc != 0:
+            failures.append(variant)
+
+    if failures:
+        print(f"FAILED variants: {', '.join(failures)}", file=sys.stderr)
+        return 1
+    print("\nALL PASS: every variant exported and parity-checked.")
     return 0
 
 
