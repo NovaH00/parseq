@@ -1,6 +1,8 @@
-# This fork contain the code to convert the model to ONNX format
+# PARSeq ONNX Export Fork
 
-Read more: [ONNX CONVERSION](./CONVERT_TO_ONNX.md)
+This fork adds `export_parseq_onnx.py` to export pretrained PARSeq models (`parseq`, `parseq-tiny`, and `parseq-patch16-224`) into three split ONNX graphs (`encoder.onnx`, `decoder_ar.onnx`, and `decoder_refine.onnx`) for C++ and ONNX Runtime inference, with built-in parity verification against PyTorch.
+
+See [CONVERT_TO_ONNX.md](./CONVERT_TO_ONNX.md) for installation, conversion commands, and details on why the model is split into three graphs.
 
 ## News
 - **2024-02-22**: Updated for PyTorch 2.0 and Lightning 2.0
