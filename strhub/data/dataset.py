@@ -19,7 +19,10 @@ import unicodedata
 from pathlib import Path, PurePath
 from typing import Callable, Optional, Union
 
-import lmdb
+try:
+    import lmdb
+except ImportError:  # Optional: only required when actually using LmdbDataset (train/test extras)
+    lmdb = None  # type: ignore[assignment]
 from PIL import Image
 
 from torch.utils.data import ConcatDataset, Dataset
@@ -82,6 +85,11 @@ class LmdbDataset(Dataset):
             self._env = None
 
     def _create_env(self):
+        if lmdb is None:
+            raise ImportError(
+                'lmdb is required for LmdbDataset. Install it with: pip install lmdb '
+                '(or: pip install strhub[test] / strhub[train])'
+            ) from None
         return lmdb.open(
             self.root, max_readers=1, readonly=True, create=False, readahead=False, meminit=False, lock=False
         )
